@@ -1,0 +1,457 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Love in every language</title>
+<meta name="description" content="A 3D rose made of 22,186 tiny text labels that say I love you in more than 100 languages. It blooms in five seconds, then turns slowly; drag to rotate and scroll or pinch to zoom. Dark background with a crimson rose and green stem. Similar to the viral generative-art rose videos built with Three.js.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&family=Instrument+Sans:wght@400;500&display=swap">
+<style>
+  /* Layout: full-bleed WebGL stage; type sits in the corners and leaves the rose centered. */
+  :root {
+    --bg: #0a0508;
+    --bg-glow: #2a0b17;
+    --fg: #f6e9ec;
+    --muted: #b79aa3;
+    --accent: #ff4a66;
+    --line: rgba(255, 190, 205, 0.18);
+    --panel: rgba(20, 8, 13, 0.62);
+    --display: "Bricolage Grotesque", "Segoe UI", system-ui, sans-serif;
+    --body: "Instrument Sans", "Segoe UI", system-ui, sans-serif;
+    color-scheme: dark;
+  }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    background-image: radial-gradient(ellipse 70% 55% at 50% 38%, var(--bg-glow), var(--bg) 70%);
+    color: var(--fg);
+    font-family: var(--body);
+    overflow: hidden;
+  }
+  #stage { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
+  #stage:active { cursor: grabbing; }
+  #bg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none;
+    -webkit-mask-image: radial-gradient(ellipse 42% 48% at 50% 42%, rgba(0,0,0,.3), #000 95%);
+    mask-image: radial-gradient(ellipse 42% 48% at 50% 42%, rgba(0,0,0,.3), #000 95%); }
+  .zoom { display: flex; gap: 8px; }
+  .zoom button { min-width: 44px; padding: 8px 14px; font-size: 1.15rem; line-height: 1; }
+  .zoom #zreset { font-size: 0.9rem; }
+  .ui {
+    position: absolute; inset: 0; pointer-events: none;
+    display: flex; flex-direction: column; justify-content: space-between;
+    padding-block: 20px;
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+    box-sizing: border-box;
+  }
+  .top { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
+  h1 { margin: 0; font: 700 clamp(1.4rem, 4.6vw, 2.4rem)/1.05 var(--display); letter-spacing: -0.02em; text-wrap: balance; max-width: 14ch; }
+  .tally { text-align: right; font-variant-numeric: tabular-nums; }
+  .tally b { display: block; font: 700 clamp(1.6rem, 5vw, 2.6rem)/1 var(--display); color: var(--accent); letter-spacing: -0.02em; }
+  .tally span { font-size: 0.78rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+  .bottom { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; flex-wrap: wrap; }
+  .say { min-width: 0; padding-bottom: 4px; }
+  .say small { display: block; font-size: 0.75rem; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); margin-bottom: 4px; }
+  .say output { display: block; font: 500 clamp(1.3rem, 4vw, 2rem)/1.2 var(--display); overflow-wrap: anywhere; min-height: 1.2em; }
+  .controls { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+  .hint { font-size: 0.78rem; color: var(--muted); }
+  button {
+    pointer-events: auto; cursor: pointer;
+    font: 500 0.95rem var(--body); color: var(--fg);
+    background: var(--panel); border: 1px solid var(--line); border-radius: 999px;
+    padding: 10px 18px; backdrop-filter: blur(6px);
+  }
+  button:hover { border-color: var(--accent); }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .fail { position: absolute; inset: 0; display: none; place-items: center; text-align: center; padding: 24px; color: var(--muted); }
+</style>
+</head>
+<body>
+
+<canvas id="bg" aria-hidden="true"></canvas>
+<canvas id="stage" aria-label="A 3D rose made of the words I love you in many languages"></canvas>
+<div class="ui">
+  <div class="top">
+    <h1>Love in every language</h1>
+    <div class="tally"><b id="count">0</b><span id="langs">messages</span></div>
+  </div>
+  <div class="bottom">
+    <div class="say"><small id="say-lang">Now saying</small><output id="say-text" lang="en">I love you</output></div>
+    <div class="controls">
+      <span class="hint">Drag to turn · scroll, pinch or double-tap to zoom</span>
+      <div class="zoom" role="group" aria-label="Zoom">
+        <button id="zout" type="button" aria-label="Zoom out">−</button>
+        <button id="zin" type="button" aria-label="Zoom in">+</button>
+        <button id="zreset" type="button">Reset</button>
+      </div>
+      <button id="replay" type="button">Replay the bloom</button>
+    </div>
+  </div>
+</div>
+<div class="fail" id="fail">This page needs WebGL to draw the rose.</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+(function () {
+  var TOTAL = 22186, HEAD = 13500, STEM = 3686, LEAF = 2500;
+  var BLOOM_MS = 5000;
+
+  var LANGS = [
+    ["English","I love you"],["Spanish","Te quiero"],["French","Je t'aime"],["German","Ich liebe dich"],["Italian","Ti amo"],
+    ["Portuguese","Eu te amo"],["Dutch","Ik hou van je"],["Swedish","Jag älskar dig"],["Norwegian","Jeg elsker deg"],["Danish","Jeg elsker dig"],
+    ["Finnish","Minä rakastan sinua"],["Icelandic","Ég elska þig"],["Polish","Kocham cię"],["Czech","Miluji tě"],["Slovak","Ľúbim ťa"],
+    ["Slovenian","Ljubim te"],["Croatian","Volim te"],["Bulgarian","Обичам те"],["Russian","Я тебя люблю"],["Ukrainian","Я тебе кохаю"],
+    ["Belarusian","Я цябе кахаю"],["Greek","Σ' αγαπώ"],["Turkish","Seni seviyorum"],["Romanian","Te iubesc"],["Hungarian","Szeretlek"],
+    ["Albanian","Të dua"],["Macedonian","Те сакам"],["Lithuanian","Aš tave myliu"],["Latvian","Es tevi mīlu"],["Estonian","Ma armastan sind"],
+    ["Irish","Tá grá agam duit"],["Welsh","Rwy'n dy garu di"],["Scottish Gaelic","Tha gaol agam ort"],["Breton","Da garout a ran"],["Basque","Maite zaitut"],
+    ["Catalan","T'estimo"],["Galician","Quérote"],["Maltese","Inħobbok"],["Latin","Te amo"],["Esperanto","Mi amas vin"],
+    ["Luxembourgish","Ech hunn dech gär"],["Frisian","Ik hâld fan dy"],["Corsican","Ti tengu caru"],["Scots","Ah luve ye"],
+    ["Hindi","मैं तुमसे प्यार करता हूँ"],["Bengali","আমি তোমাকে ভালোবাসি"],["Urdu","مجھے تم سے محبت ہے"],["Punjabi","ਮੈਂ ਤੈਨੂੰ ਪਿਆਰ ਕਰਦਾ ਹਾਂ"],
+    ["Gujarati","હું તને પ્રેમ કરું છું"],["Marathi","मी तुझ्यावर प्रेम करतो"],["Tamil","நான் உன்னை காதலிக்கிறேன்"],["Telugu","నేను నిన్ను ప్రేమిస్తున్నాను"],
+    ["Kannada","ನಾನು ನಿನ್ನನ್ನು ಪ್ರೀತಿಸುತ್ತೇನೆ"],["Malayalam","ഞാൻ നിന്നെ സ്നേഹിക്കുന്നു"],["Sinhala","මම ඔබට ආදරෙයි"],["Nepali","म तिमीलाई माया गर्छु"],
+    ["Odia","ମୁଁ ତୁମକୁ ଭଲ ପାଏ"],["Assamese","মই তোমাক ভাল পাওঁ"],["Sanskrit","अहं त्वां प्रेम करोमि"],
+    ["Arabic","أحبك"],["Hebrew","אני אוהב אותך"],["Persian","دوستت دارم"],["Pashto","زه تا سره مینه کوم"],["Kurdish","Ez te hez dikim"],["Uyghur","مەن سېنى ياخشى كۆرىمەن"],
+    ["Chinese","我爱你"],["Cantonese","我愛你"],["Japanese","愛してる"],["Korean","사랑해"],["Thai","ฉันรักเธอ"],["Vietnamese","Anh yêu em"],
+    ["Khmer","ខ្ញុំស្រលាញ់អ្នក"],["Lao","ຂ້ອຍຮັກເຈົ້າ"],["Burmese","ကျွန်တော် မင်းကို ချစ်တယ်"],["Mongolian","Би чамд хайртай"],
+    ["Indonesian","Aku cinta kamu"],["Malay","Saya cintakan awak"],["Filipino","Mahal kita"],["Javanese","Aku tresna marang kowe"],["Cebuano","Gihigugma ko ikaw"],
+    ["Hawaiian","Aloha au iā ʻoe"],["Maori","Aroha ahau ki a koe"],["Samoan","Ou te alofa ia te oe"],["Fijian","Au lomani iko"],
+    ["Swahili","Nakupenda"],["Zulu","Ngiyakuthanda"],["Xhosa","Ndiyakuthanda"],["Afrikaans","Ek is lief vir jou"],["Yoruba","Mo nifẹ rẹ"],
+    ["Igbo","A hụrụ m gị n'anya"],["Hausa","Ina son ka"],["Amharic","እወድሻለሁ"],["Somali","Waan ku jeclahay"],["Shona","Ndinokuda"],["Malagasy","Tiako ianao"],
+    ["Georgian","მიყვარხარ"],["Armenian","Ես քեզ սիրում եմ"],["Azerbaijani","Mən səni sevirəm"],["Kazakh","Мен сені сүйемін"],["Uzbek","Men seni sevaman"],
+    ["Kyrgyz","Мен сени сүйөм"],["Tajik","Ман туро дӯст медорам"],["Turkmen","Men seni söýýärin"],["Yiddish","איך האב דיך ליב"],
+    ["Haitian Creole","Mwen renmen w"],["Quechua","Munakuyki"],["Guarani","Rohayhu"],["Navajo","Ayóó anííníshní"]
+  ];
+  var NL = LANGS.length;
+  document.getElementById("langs").textContent = "messages · " + NL + " languages";
+
+  /* ---------- helpers ---------- */
+  var seed = 20261219;
+  function rnd() { seed |= 0; seed = seed + 0x6D2B79F5 | 0; var t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }
+  var V3 = THREE.Vector3;
+  function clamp(x, a, b) { return Math.max(a, Math.min(b, x)); }
+  function mix(a, b, t) { return a + (b - a) * t; }
+
+  var renderer;
+  try {
+    renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("stage"), antialias: true, alpha: true });
+  } catch (e) {
+    document.getElementById("fail").style.display = "grid"; return;
+  }
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setClearColor(0x000000, 0);
+
+  /* ---------- text atlas: one cell per language ---------- */
+  var COLS = 4, ROWS = 32, CW = 512, CH = 64;
+  var atlas = document.createElement("canvas");
+  atlas.width = COLS * CW; atlas.height = ROWS * CH;
+  var cx = atlas.getContext("2d");
+  cx.fillStyle = "#fff"; cx.textAlign = "center"; cx.textBaseline = "middle";
+  for (var i = 0; i < NL; i++) {
+    var text = LANGS[i][1], size = 44, col = i % COLS, row = Math.floor(i / COLS);
+    do { cx.font = "600 " + size + 'px "Noto Sans", "Segoe UI", system-ui, sans-serif'; size -= 2; }
+    while (cx.measureText(text).width > CW * 0.88 && size > 12);
+    cx.fillText(text, col * CW + CW / 2, row * CH + CH / 2 + 2);
+  }
+  var tex = new THREE.CanvasTexture(atlas);
+  tex.minFilter = THREE.LinearMipmapLinearFilter; tex.magFilter = THREE.LinearFilter;
+  tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+
+  /* ---------- point buffers ---------- */
+  var aTarget = [], aStart = [], aQuat = [], aScale = [], aIdx = [], aDelay = [], aCol = [], aShade = [], aSway = [];
+  var delays = [];
+  var tmpM = new THREE.Matrix4(), tmpQ = new THREE.Quaternion();
+
+  function emit(o) {
+    var made = 0, guard = 0;
+    while (made < o.n && guard++ < o.n * 60) {
+      var uv = o.sample(); if (!uv) continue;
+      var u = uv[0], v = uv[1];
+      var P = o.surf(u, v), e = 0.002;
+      var Pu = o.surf(u + e, v).sub(o.surf(u - e, v));
+      var Pv = o.surf(u, v + e).sub(o.surf(u, v - e));
+      if (Pu.lengthSq() < 1e-12 || Pv.lengthSq() < 1e-12) continue;
+      var N = new V3().crossVectors(Pu, Pv).normalize();
+      if (N.dot(P.clone().sub(o.ref(P, u, v))) < 0) N.negate();
+      var T = (o.alongU ? Pu : Pv).clone().normalize();
+      var B = new V3().crossVectors(N, T).normalize();
+      T.crossVectors(B, N).normalize();
+      tmpM.makeBasis(T, B, N); tmpQ.setFromRotationMatrix(tmpM);
+      var c = o.color(u, v), st = o.start(P, u, v), d = o.delay(u, v);
+      aTarget.push(P.x, P.y, P.z); aStart.push(st.x, st.y, st.z);
+      aQuat.push(tmpQ.x, tmpQ.y, tmpQ.z, tmpQ.w);
+      aScale.push(o.scale * (0.8 + rnd() * 0.45));
+      aIdx.push(Math.floor(rnd() * NL));
+      aDelay.push(d); delays.push(d);
+      aCol.push(c[0], c[1], c[2]); aShade.push(o.shade(u, v)); aSway.push(o.sway);
+      made++;
+    }
+    return made;
+  }
+
+  /* ---------- the bloom: 34 petals set at the golden angle ---------- */
+  var NP = 34, petals = [], wsum = 0;
+  for (var k = 0; k < NP; k++) {
+    var t = k / (NP - 1);
+    var p = {
+      t: t, az0: k * 2.399963,
+      L: 0.7 + 1.5 * Math.pow(t, 0.8),
+      th0: 0.2 + 0.7 * Math.pow(t, 1.2),
+      curl: -0.25 + 0.8 * Math.pow(t, 1.6),
+      rho0: 0.05 + 0.12 * t,
+      y0: 0.28 * (1 - t),
+      om: 0.75 + 0.35 * t
+    };
+    p.w = p.L * (0.35 + p.L * 0.45) * p.om;
+    wsum += p.w; petals.push(p);
+  }
+  function petalWidth(u) { return Math.sin(Math.PI * (0.2 + 0.5 * u)); }
+  function petalSurf(p) {
+    return function (u, v) {
+      var th = p.th0, c = p.curl, Is, Ic;
+      if (Math.abs(c) < 1e-3) { Is = Math.sin(th) * u; Ic = Math.cos(th) * u; }
+      else { Is = (Math.cos(th) - Math.cos(th + c * u)) / c; Ic = (Math.sin(th + c * u) - Math.sin(th)) / c; }
+      var rho = p.rho0 + p.L * Is, y = p.y0 + p.L * Ic;
+      var az = p.az0 + v * p.om * petalWidth(u);
+      rho += 0.05 * p.t * Math.sin(7 * v + p.az0) * u * u;
+      y += 0.05 * p.t * Math.sin(5 * v) * u * u;
+      if (rho < 0.02) rho = 0.02;
+      return new V3(rho * Math.cos(az), y, rho * Math.sin(az));
+    };
+  }
+  var left = HEAD;
+  petals.forEach(function (p, k) {
+    var n = k === NP - 1 ? left : Math.round(HEAD * p.w / wsum);
+    n = Math.min(n, left); left -= n;
+    var surf = petalSurf(p), endR = Math.hypot(surf(1, 0).x, surf(1, 0).z) + 0.2;
+    var made = emit({
+      n: n, surf: surf, alongU: false, scale: 0.3, sway: 1,
+      sample: function () {
+        var u = Math.pow(rnd(), 0.85), v = rnd() * 2 - 1;
+        var s = surf(u, 0), r = Math.hypot(s.x, s.z) + 0.1;
+        if (rnd() > clamp(r * petalWidth(u) / endR, 0.18, 1)) return null;
+        if (u > 0.7) { var q = (u - 0.7) / 0.3; if (Math.abs(v) > Math.sqrt(Math.max(0, 1 - q * q))) return null; }
+        return [u, v];
+      },
+      ref: function () { return new V3(0, 0.45, 0); },
+      color: function (u, v) {
+        var edge = Math.pow(Math.abs(v), 3) * u, k2 = clamp(u * 0.9 + p.t * 0.25, 0, 1);
+        var r = mix(0.55, 1.0, k2), g = mix(0.02, 0.2, k2) + edge * 0.28, b = mix(0.07, 0.32, k2) + edge * 0.25;
+        return [r, g, b];
+      },
+      shade: function (u) { return mix(0.3, 1.05, Math.pow(u, 0.7)) * (0.72 + 0.3 * p.t); },
+      start: function (P) { return new V3(P.x * 0.12, 0.25 + P.y * 0.12, P.z * 0.12); },
+      delay: function (u) { return 0.26 + 0.4 * p.t + 0.03 * u + 0.03 * rnd(); }
+    });
+    left += n - made;
+  });
+  var headMade = aIdx.length;
+
+  /* ---------- stem ---------- */
+  function C(s) { return new V3(0.22 * Math.sin(s * 2.6) + 0.12 * s, -0.05 - 5.2 * s, 0.16 * Math.sin(s * 3.3)); }
+  var ez = new V3(0, 0, 1);
+  function stemSurf(s, ph) {
+    var c = C(s), tc = C(s + 0.002).sub(C(s - 0.002)).normalize();
+    var n1 = new V3().crossVectors(tc, ez).normalize(), n2 = new V3().crossVectors(tc, n1);
+    var r = 0.075 * (1 + 0.25 * s), a = ph * Math.PI;
+    return c.add(n1.multiplyScalar(r * Math.cos(a))).add(n2.multiplyScalar(r * Math.sin(a)));
+  }
+  emit({
+    n: STEM, surf: stemSurf, alongU: true, scale: 0.2, sway: 0,
+    sample: function () { return [0.003 + rnd() * 0.994, rnd() * 2 - 1]; },
+    ref: function (P, s) { return C(s); },
+    color: function (s) { var k3 = rnd() * 0.35; return [mix(0.05, 0.16, k3 + s * 0.1), mix(0.3, 0.62, k3), mix(0.1, 0.2, k3)]; },
+    shade: function () { return 0.75 + rnd() * 0.3; },
+    start: function () { return new V3(0, -0.05, 0); },
+    delay: function (s) { return 0.02 + 0.3 * s + 0.02 * rnd(); }
+  });
+
+  /* ---------- leaves ---------- */
+  [[0.2, 1], [0.4, -1]].forEach(function (cfg, li) {
+    var s0 = cfg[0], side = cfg[1], A = C(s0), len = 1.7;
+    var dir = new V3(side * 0.9, 0.42, side * 0.2).normalize();
+    var perp = new V3().crossVectors(dir, new V3(0, 1, 0)).normalize(), up = new V3(0, 1, 0);
+    function width(u) { return 0.42 * Math.sin(Math.PI * Math.pow(clamp(u, 0, 1), 0.75)) * (1 - 0.25 * u); }
+    function surf(u, v) {
+      var cpt = A.clone().addScaledVector(dir, len * u); cpt.y -= 0.9 * u * u;
+      var w = width(u);
+      return cpt.addScaledVector(perp, v * w).addScaledVector(up, Math.abs(v) * w * 0.35);
+    }
+    emit({
+      n: LEAF, surf: surf, alongU: true, scale: 0.26, sway: 0.4,
+      sample: function () {
+        var u = 0.02 + rnd() * 0.98, v = rnd() * 2 - 1;
+        if (rnd() > width(u) / 0.42 + 0.06) return null;
+        return [u, v];
+      },
+      ref: function (P) { return P.clone().sub(up); },
+      color: function (u, v) {
+        var rib = Math.max(0, 1 - Math.abs(v) * 6), k4 = rnd() * 0.3 + rib * 0.4;
+        return [mix(0.04, 0.3, k4), mix(0.28, 0.78, k4), mix(0.1, 0.28, k4)];
+      },
+      shade: function () { return 0.8 + rnd() * 0.3; },
+      start: function () { return A.clone(); },
+      delay: function (u) { return 0.2 + 0.18 * li + 0.2 * u + 0.02 * rnd(); }
+    });
+  });
+
+  var N = aIdx.length;
+  if (N !== TOTAL) console.warn("Expected " + TOTAL + " labels, built " + N);
+  delays.sort(function (a, b) { return a - b; });
+
+  /* ---------- geometry + material ---------- */
+  var geo = new THREE.InstancedBufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array([-0.5,-0.0625,0, 0.5,-0.0625,0, 0.5,0.0625,0, -0.5,0.0625,0]), 3));
+  geo.setAttribute("uv", new THREE.BufferAttribute(new Float32Array([0,0, 1,0, 1,1, 0,1]), 2));
+  geo.setIndex([0, 1, 2, 0, 2, 3]);
+  function inst(name, arr, size) { geo.setAttribute(name, new THREE.InstancedBufferAttribute(new Float32Array(arr), size)); }
+  inst("aTarget", aTarget, 3); inst("aStart", aStart, 3); inst("aQuat", aQuat, 4); inst("aScale", aScale, 1);
+  inst("aIdx", aIdx, 1); inst("aDelay", aDelay, 1); inst("aCol", aCol, 3); inst("aShade", aShade, 1); inst("aSway", aSway, 1);
+  geo.instanceCount = N;
+
+  var mat = new THREE.ShaderMaterial({
+    side: THREE.DoubleSide,
+    uniforms: { uProg: { value: 0 }, uTime: { value: 0 }, uAtlas: { value: tex } },
+    vertexShader: [
+      "attribute vec3 aTarget; attribute vec3 aStart; attribute vec3 aCol; attribute vec4 aQuat;",
+      "attribute float aScale; attribute float aIdx; attribute float aDelay; attribute float aShade; attribute float aSway;",
+      "uniform float uProg; uniform float uTime;",
+      "varying vec2 vUv; varying vec3 vCol; varying float vIdx; varying float vLight;",
+      "vec3 qrot(vec4 q, vec3 v){ return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }",
+      "void main(){",
+      "  float p = clamp((uProg - aDelay) / 0.25, 0.0, 1.0);",
+      "  float e = 1.0 - pow(1.0 - p, 3.0);",
+      "  vec3 c = mix(aStart, aTarget, e);",
+      "  c += aSway * 0.012 * vec3(sin(uTime*1.3 + aTarget.y*3.0), 0.0, cos(uTime*1.1 + aTarget.x*3.0)) * e;",
+      "  vec3 w = c + qrot(aQuat, position * (aScale * e));",
+      "  vec3 n = normalize(normalMatrix * qrot(aQuat, vec3(0.0, 0.0, 1.0)));",
+      "  float d = abs(dot(n, normalize(vec3(0.35, 0.55, 0.75))));",
+      "  vLight = (0.35 + 0.95 * d) * aShade;",
+      "  vCol = aCol; vUv = uv; vIdx = aIdx;",
+      "  gl_Position = projectionMatrix * modelViewMatrix * vec4(w, 1.0);",
+      "}"
+    ].join("\n"),
+    fragmentShader: [
+      "precision highp float;",
+      "uniform sampler2D uAtlas;",
+      "varying vec2 vUv; varying vec3 vCol; varying float vIdx; varying float vLight;",
+      "void main(){",
+      "  vec2 cell = vec2(mod(vIdx, 4.0), floor(vIdx / 4.0));",
+      "  vec2 uv = vec2((cell.x + vUv.x) / 4.0, 1.0 - (cell.y + 1.0) / 32.0 + vUv.y / 32.0);",
+      "  float a = texture2D(uAtlas, uv).a;",
+      "  if (a < 0.12) discard;",
+      "  float g = smoothstep(0.2, 0.75, a);",
+      "  gl_FragColor = vec4(vCol * vLight * (0.75 + 0.6 * g), 1.0);",
+      "}"
+    ].join("\n")
+  });
+
+  var mesh = new THREE.Mesh(geo, mat);
+  mesh.frustumCulled = false;
+  var group = new THREE.Group(); group.add(mesh);
+  var scene = new THREE.Scene(); scene.add(group);
+  var camera = new THREE.PerspectiveCamera(38, 1, 0.1, 100);
+  var aim = new V3(0, -1.9, 0), dist = 12.5, distTarget = 12.5, defaultDist = 12.5;
+
+  /* ---------- sizing ---------- */
+  function resize() {
+    var w = window.innerWidth, h = window.innerHeight;
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h; camera.updateProjectionMatrix();
+    var fit = w / h < 0.75 ? 16 : 12.5;
+    defaultDist = fit; distTarget = dist = fit;
+  }
+  window.addEventListener("resize", resize); resize();
+
+  /* ---------- drag, wheel, pinch ---------- */
+  var reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  var yaw = -0.5, pitch = 0.12, vel = 0, dragging = false, last = null, pointers = {}, pinch0 = 0;
+  var canvas = renderer.domElement;
+  canvas.addEventListener("pointerdown", function (e) {
+    canvas.setPointerCapture(e.pointerId); pointers[e.pointerId] = [e.clientX, e.clientY];
+    dragging = true; last = [e.clientX, e.clientY];
+    var ks = Object.keys(pointers); if (ks.length === 2) pinch0 = pdist();
+  });
+  function pdist() { var k = Object.keys(pointers), a = pointers[k[0]], b = pointers[k[1]]; return Math.hypot(a[0] - b[0], a[1] - b[1]); }
+  canvas.addEventListener("pointermove", function (e) {
+    if (!(e.pointerId in pointers)) return;
+    pointers[e.pointerId] = [e.clientX, e.clientY];
+    if (Object.keys(pointers).length === 2) {
+      var d = pdist(); if (pinch0) distTarget = clamp(distTarget * pinch0 / d, 2.5, 22); pinch0 = d; return;
+    }
+    if (dragging) {
+      var dx = e.clientX - last[0], dy = e.clientY - last[1];
+      yaw += dx * 0.008; vel = dx * 0.008; pitch = clamp(pitch + dy * 0.004, -0.5, 0.7); last = [e.clientX, e.clientY];
+    }
+  });
+  function up(e) { delete pointers[e.pointerId]; pinch0 = 0; if (!Object.keys(pointers).length) dragging = false; }
+  canvas.addEventListener("pointerup", up); canvas.addEventListener("pointercancel", up);
+  function zoomBy(f) { distTarget = clamp(distTarget * f, 2.5, 22); }
+  canvas.addEventListener("wheel", function (e) { e.preventDefault(); zoomBy(Math.exp(e.deltaY * 0.0022)); }, { passive: false });
+  canvas.addEventListener("dblclick", function () { distTarget = distTarget > 7 ? 3.6 : defaultDist; });
+  document.getElementById("zin").addEventListener("click", function () { zoomBy(0.72); });
+  document.getElementById("zout").addEventListener("click", function () { zoomBy(1.4); });
+  document.getElementById("zreset").addEventListener("click", function () { distTarget = defaultDist; });
+  window.addEventListener("keydown", function (e) {
+    if (e.key === "+" || e.key === "=") zoomBy(0.8); else if (e.key === "-" || e.key === "_") zoomBy(1.25);
+  });
+
+  /* ---------- UI ---------- */
+  var countEl = document.getElementById("count"), sayLang = document.getElementById("say-lang"), sayText = document.getElementById("say-text");
+  function bound(x) { var lo = 0, hi = delays.length; while (lo < hi) { var m = (lo + hi) >> 1; if (delays[m] <= x) lo = m + 1; else hi = m; } return lo; }
+  var tick = 0;
+  setInterval(function () {
+    var L = LANGS[reduce ? tick % NL : Math.floor(Math.random() * NL)]; tick++;
+    sayLang.textContent = L[0]; sayText.textContent = L[1];
+  }, 1300);
+
+  var t0 = performance.now();
+  document.getElementById("replay").addEventListener("click", function () { t0 = performance.now(); });
+
+  /* ---------- background: rows of pale pink I love you ---------- */
+  var bg = document.getElementById("bg"), bx = bg.getContext("2d"), rows = [];
+  function buildBg() {
+    var dpr = Math.min(window.devicePixelRatio || 1, 2), W = window.innerWidth, H = window.innerHeight;
+    bg.width = W * dpr; bg.height = H * dpr; bx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    rows = [];
+    var rh = W < 600 ? 34 : 44, n = Math.ceil(H / rh) + 1;
+    for (var r = 0; r < n; r++) {
+      var size = 13 + (r % 4) * 3, str = "", font = "500 " + size + 'px "Noto Sans", "Segoe UI", system-ui, sans-serif';
+      bx.font = font;
+      while (bx.measureText(str).width < W + 160) str += "I love you and I'm Sorry W-G-M   ♥   ";
+      rows.push({ y: r * rh + rh * 0.7, font: font, str: str, w: bx.measureText(str).width,
+        dir: r % 2 ? 1 : -1, speed: 10 + (r % 5) * 4, a: 0.2 + (r % 3) * 0.06 });
+    }
+  }
+  function drawBg(now) {
+    bx.clearRect(0, 0, bg.width, bg.height);
+    for (var i = 0; i < rows.length; i++) {
+      var o = rows[i], off = reduce ? 0 : (((now / 1000) * o.speed * o.dir) % o.w + o.w) % o.w;
+      bx.font = o.font; bx.fillStyle = "rgba(255, 196, 216, " + o.a + ")";
+      bx.fillText(o.str, off - o.w, o.y); bx.fillText(o.str, off, o.y);
+    }
+  }
+  buildBg(); window.addEventListener("resize", buildBg);
+
+  /* ---------- loop ---------- */
+  function frame(now) {
+    var prog = reduce ? 1 : clamp((now - t0) / BLOOM_MS, 0, 1);
+    mat.uniforms.uProg.value = prog * 1.0;
+    mat.uniforms.uTime.value = now / 1000;
+    countEl.textContent = (prog >= 1 ? N : bound(prog * 0.75)).toLocaleString("en-US");
+    if (!dragging) { if (!reduce) yaw += 0.0035 + vel; vel *= 0.94; }
+    group.rotation.y = yaw; group.rotation.x = pitch;
+    dist += (distTarget - dist) * 0.14;
+    aim.y = mix(-1.9, 0.9, clamp((12.5 - dist) / 8, 0, 1));
+    camera.position.set(0, aim.y + 1.2, dist); camera.lookAt(aim);
+    drawBg(now);
+    renderer.render(scene, camera);
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+
+</body>
+</html>
