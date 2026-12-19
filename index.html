@@ -79,10 +79,8 @@
   <div class="bottom">
     <div class="say"><small id="say-lang">Now saying</small><output id="say-text" lang="en">I love you</output></div>
     <div class="controls">
-      <span class="hint">Drag to turn · scroll, pinch or double-tap to zoom</span>
+      <span class="hint">Drag to turn · pinch with two fingers to zoom where your cursor is</span>
       <div class="zoom" role="group" aria-label="Zoom">
-        <button id="zout" type="button" aria-label="Zoom out">−</button>
-        <button id="zin" type="button" aria-label="Zoom in">+</button>
         <button id="zreset" type="button">Reset</button>
       </div>
       <button id="replay" type="button">Replay the bloom</button>
@@ -317,12 +315,15 @@
       "attribute vec3 aTarget; attribute vec3 aStart; attribute vec3 aCol; attribute vec4 aQuat;",
       "attribute float aScale; attribute float aIdx; attribute float aDelay; attribute float aShade; attribute float aSway;",
       "uniform float uProg; uniform float uTime;",
-      "varying vec2 vUv; varying vec3 vCol; varying float vIdx; varying float vLight;",
+      "varying vec2 vUv; varying vec3 vCol; varying float vIdx; varying float vLight; varying float vGlow;",
       "vec3 qrot(vec4 q, vec3 v){ return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }",
       "void main(){",
       "  float p = clamp((uProg - aDelay) / 0.25, 0.0, 1.0);",
-      "  float e = 1.0 - pow(1.0 - p, 3.0);",
+      "  float e = max(1.0 + 2.2 * pow(p - 1.0, 3.0) + 1.2 * pow(p - 1.0, 2.0), 0.0);",
       "  vec3 c = mix(aStart, aTarget, e);",
+      "  float ang = (1.0 - e) * (1.8 + 2.6 * aDelay) * step(0.5, aSway);",
+      "  float ca = cos(ang), sa = sin(ang); c.xz = vec2(ca * c.x - sa * c.z, sa * c.x + ca * c.z);",
+      "  vGlow = sin(3.14159 * p);",
       "  c += aSway * 0.012 * vec3(sin(uTime*1.3 + aTarget.y*3.0), 0.0, cos(uTime*1.1 + aTarget.x*3.0)) * e;",
       "  vec3 w = c + qrot(aQuat, position * (aScale * e));",
       "  vec3 n = normalize(normalMatrix * qrot(aQuat, vec3(0.0, 0.0, 1.0)));",
@@ -335,14 +336,16 @@
     fragmentShader: [
       "precision highp float;",
       "uniform sampler2D uAtlas;",
-      "varying vec2 vUv; varying vec3 vCol; varying float vIdx; varying float vLight;",
+      "varying vec2 vUv; varying vec3 vCol; varying float vIdx; varying float vLight; varying float vGlow;",
       "void main(){",
       "  vec2 cell = vec2(mod(vIdx, 4.0), floor(vIdx / 4.0));",
       "  vec2 uv = vec2((cell.x + vUv.x) / 4.0, 1.0 - (cell.y + 1.0) / 32.0 + vUv.y / 32.0);",
       "  float a = texture2D(uAtlas, uv).a;",
       "  if (a < 0.12) discard;",
       "  float g = smoothstep(0.2, 0.75, a);",
-      "  gl_FragColor = vec4(vCol * vLight * (0.75 + 0.6 * g), 1.0);",
+      "  vec3 col = vCol * vLight * (0.75 + 0.6 * g);",
+      "  col += vec3(1.0, 0.72, 0.82) * vGlow * (0.25 + 0.55 * g);",
+      "  gl_FragColor = vec4(col, 1.0);",
       "}"
     ].join("\n")
   });
@@ -351,8 +354,39 @@
   mesh.frustumCulled = false;
   var group = new THREE.Group(); group.add(mesh);
   var scene = new THREE.Scene(); scene.add(group);
-  var camera = new THREE.PerspectiveCamera(38, 1, 0.1, 100);
-  var aim = new V3(0, -1.9, 0), dist = 12.5, distTarget = 12.5, defaultDist = 12.5;
+  var camera = new THREE.PerspectiveCamera(38, 1, 0.02, 100);
+  var dist = 12.5, distTarget = 12.5, defaultDist = 12.5;
+  var DEF_AIM = new V3(0, -1.9, 0), aimL = DEF_AIM.clone(), aimLT = DEF_AIM.clone(), aimW = new V3(), MIN_D = 0.4, MAX_D = 22;
+
+  /* ---------- sparkles that rise around the rose once it blooms ---------- */
+  var SP = 700, sSeed = new Float32Array(SP * 3), sPos = new Float32Array(SP * 3);
+  for (var si = 0; si < sSeed.length; si++) sSeed[si] = Math.random();
+  var sg = new THREE.BufferGeometry();
+  sg.setAttribute("position", new THREE.BufferAttribute(sPos, 3));
+  sg.setAttribute("aSeed", new THREE.BufferAttribute(sSeed, 3));
+  var sm = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    uniforms: { uTime: { value: 0 }, uProg: { value: 0 }, uPx: { value: renderer.getPixelRatio() }, uFade: { value: 1 } },
+    vertexShader: [
+      "attribute vec3 aSeed; uniform float uTime; uniform float uProg; uniform float uPx; uniform float uFade; varying float vA;",
+      "void main(){",
+      "  float h = fract(uTime * 0.05 * (0.5 + aSeed.z) + aSeed.x * 10.0);",
+      "  float ang = aSeed.y * 6.283 + uTime * 0.3 * (0.4 + aSeed.z);",
+      "  float r = 0.7 + aSeed.x * 2.6 + 0.3 * sin(uTime + aSeed.y * 9.0);",
+      "  vec3 p = vec3(cos(ang) * r, mix(-4.5, 3.6, h), sin(ang) * r);",
+      "  vec4 mv = modelViewMatrix * vec4(p, 1.0);",
+      "  gl_Position = projectionMatrix * mv;",
+      "  gl_PointSize = min(60.0 * (0.5 + aSeed.z) * uPx / max(-mv.z, 0.1), 28.0 * uPx);",
+      "  vA = sin(3.14159 * h) * smoothstep(0.7, 1.0, uProg) * uFade;",
+      "}"
+    ].join("\n"),
+    fragmentShader: [
+      "precision highp float; varying float vA;",
+      "void main(){ float d = length(gl_PointCoord - 0.5); float a = smoothstep(0.5, 0.0, d) * vA;",
+      "  gl_FragColor = vec4(1.0, 0.78, 0.87, a * 0.9); }"
+    ].join("\n")
+  });
+  var sparks = new THREE.Points(sg, sm); sparks.frustumCulled = false; scene.add(sparks);
 
   /* ---------- sizing ---------- */
   function resize() {
@@ -364,37 +398,99 @@
   }
   window.addEventListener("resize", resize); resize();
 
-  /* ---------- drag, wheel, pinch ---------- */
+  /* ---------- drag, pan, zoom to a spot ---------- */
   var reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  var yaw = -0.5, pitch = 0.12, vel = 0, dragging = false, last = null, pointers = {}, pinch0 = 0;
+  var yaw = -0.5, pitch = 0.12, vel = 0, dragging = false, panning = false, last = null, pointers = {}, pinch0 = 0, mid0 = null;
+  var tapDown = null, lastTap = null;
   var canvas = renderer.domElement;
+  var vA = new V3(), vB = new V3(), qInv = new THREE.Quaternion(), pm = new THREE.Matrix4();
+  function clampAim(v) { v.x = clamp(v.x, -3, 3); v.y = clamp(v.y, -6.2, 2.6); v.z = clamp(v.z, -3, 3); }
+  function panBy(dx, dy) {
+    var k = 2 * dist * Math.tan(camera.fov * Math.PI / 360) / canvas.clientHeight;
+    camera.updateMatrixWorld();
+    vA.setFromMatrixColumn(camera.matrixWorld, 0).multiplyScalar(-dx * k);
+    vB.setFromMatrixColumn(camera.matrixWorld, 1).multiplyScalar(dy * k);
+    vA.add(vB).applyQuaternion(qInv.copy(group.quaternion).invert());
+    aimLT.add(vA); aimL.add(vA); clampAim(aimLT); clampAim(aimL);
+  }
+  /* find the label under a screen point: the nearest one to the camera within a small radius */
+  function pick(px, py) {
+    var r = canvas.getBoundingClientRect(), nx = (px - r.left) / r.width * 2 - 1, ny = -((py - r.top) / r.height * 2 - 1);
+    camera.updateMatrixWorld(); group.updateMatrixWorld(true);
+    pm.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).multiply(group.matrixWorld);
+    var e = pm.elements, arr = geo.attributes.aTarget.array, best = -1, bw = 1e9, R2 = 26 * 26, hw = r.width / 2, hh = r.height / 2;
+    for (var i = 0; i < N; i++) {
+      var x = arr[i * 3], y = arr[i * 3 + 1], z = arr[i * 3 + 2];
+      var w = e[3] * x + e[7] * y + e[11] * z + e[15]; if (w <= 0 || w >= bw) continue;
+      var dx = ((e[0] * x + e[4] * y + e[8] * z + e[12]) / w - nx) * hw, dy = ((e[1] * x + e[5] * y + e[9] * z + e[13]) / w - ny) * hh;
+      if (dx * dx + dy * dy < R2) { bw = w; best = i; }
+    }
+    return best < 0 ? null : new V3(arr[best * 3], arr[best * 3 + 1], arr[best * 3 + 2]);
+  }
+  var anchor = null, anchorT = 0;
+  function zoomAt(px, py, f) {
+    var now = performance.now();
+    if (f < 1) {
+      if (!anchor || now - anchorT > 250) anchor = pick(px, py);
+      anchorT = now; if (anchor) aimLT.lerp(anchor, 0.2);
+    } else { anchor = null; aimLT.lerp(DEF_AIM, 0.12); }
+    distTarget = clamp(distTarget * f, MIN_D, MAX_D);
+  }
+  /* click: glide to that spot; click it again quickly: close enough to read; empty space: back out */
+  function tapZoom(px, py, deep, held) {
+    var p = deep && held ? held : pick(px, py);
+    if (!p) { distTarget = defaultDist; aimLT.copy(DEF_AIM); return null; }
+    aimLT.copy(p); distTarget = deep ? 0.9 : Math.min(distTarget, 2.6);
+    return p;
+  }
+  function pdist() { var k = Object.keys(pointers), a = pointers[k[0]], b = pointers[k[1]]; return Math.hypot(a[0] - b[0], a[1] - b[1]); }
+  function pmid() { var k = Object.keys(pointers), a = pointers[k[0]], b = pointers[k[1]]; return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]; }
+  canvas.addEventListener("contextmenu", function (e) { e.preventDefault(); });
   canvas.addEventListener("pointerdown", function (e) {
     canvas.setPointerCapture(e.pointerId); pointers[e.pointerId] = [e.clientX, e.clientY];
     dragging = true; last = [e.clientX, e.clientY];
-    var ks = Object.keys(pointers); if (ks.length === 2) pinch0 = pdist();
+    panning = e.button === 2 || e.button === 1 || e.shiftKey;
+    var n = Object.keys(pointers).length;
+    if (n === 2) { pinch0 = pdist(); mid0 = pmid(); tapDown = null; } else tapDown = { x: e.clientX, y: e.clientY, t: performance.now() };
   });
-  function pdist() { var k = Object.keys(pointers), a = pointers[k[0]], b = pointers[k[1]]; return Math.hypot(a[0] - b[0], a[1] - b[1]); }
   canvas.addEventListener("pointermove", function (e) {
     if (!(e.pointerId in pointers)) return;
     pointers[e.pointerId] = [e.clientX, e.clientY];
     if (Object.keys(pointers).length === 2) {
-      var d = pdist(); if (pinch0) distTarget = clamp(distTarget * pinch0 / d, 2.5, 22); pinch0 = d; return;
+      var d = pdist(), m = pmid();
+      if (pinch0) zoomAt(m[0], m[1], pinch0 / d);
+      if (mid0) panBy(m[0] - mid0[0], m[1] - mid0[1]);
+      pinch0 = d; mid0 = m; return;
     }
     if (dragging) {
       var dx = e.clientX - last[0], dy = e.clientY - last[1];
-      yaw += dx * 0.008; vel = dx * 0.008; pitch = clamp(pitch + dy * 0.004, -0.5, 0.7); last = [e.clientX, e.clientY];
+      if (panning) panBy(dx, dy);
+      else { yaw += dx * 0.008; vel = dx * 0.008; pitch = clamp(pitch + dy * 0.004, -0.5, 0.7); }
+      last = [e.clientX, e.clientY];
     }
   });
-  function up(e) { delete pointers[e.pointerId]; pinch0 = 0; if (!Object.keys(pointers).length) dragging = false; }
+  function up(e) {
+    var wasOne = Object.keys(pointers).length === 1;
+    delete pointers[e.pointerId]; pinch0 = 0; mid0 = null; panning = false; tapDown = null;
+    if (!Object.keys(pointers).length) dragging = false;
+  }
   canvas.addEventListener("pointerup", up); canvas.addEventListener("pointercancel", up);
-  function zoomBy(f) { distTarget = clamp(distTarget * f, 2.5, 22); }
-  canvas.addEventListener("wheel", function (e) { e.preventDefault(); zoomBy(Math.exp(e.deltaY * 0.0022)); }, { passive: false });
-  canvas.addEventListener("dblclick", function () { distTarget = distTarget > 7 ? 3.6 : defaultDist; });
-  document.getElementById("zin").addEventListener("click", function () { zoomBy(0.72); });
-  document.getElementById("zout").addEventListener("click", function () { zoomBy(1.4); });
-  document.getElementById("zreset").addEventListener("click", function () { distTarget = defaultDist; });
+  canvas.addEventListener("wheel", function (e) {
+    e.preventDefault();
+    var dy = e.deltaY * (e.deltaMode === 1 ? 16 : 1);
+    zoomAt(e.clientX, e.clientY, Math.exp(dy * (e.ctrlKey ? 0.011 : 0.0012)));
+  }, { passive: false });
+  var gs0 = 1;
+  canvas.addEventListener("gesturestart", function (e) { e.preventDefault(); gs0 = distTarget; anchor = pick(e.clientX, e.clientY); anchorT = performance.now(); }, { passive: false });
+  canvas.addEventListener("gesturechange", function (e) {
+    e.preventDefault(); distTarget = clamp(gs0 / e.scale, MIN_D, MAX_D); anchorT = performance.now();
+    if (anchor && e.scale > 1) aimLT.lerp(anchor, 0.1);
+  }, { passive: false });
+  canvas.addEventListener("gestureend", function (e) { e.preventDefault(); }, { passive: false });
+  function cx0() { return window.innerWidth / 2; } function cy0() { return window.innerHeight / 2; }
+  document.getElementById("zreset").addEventListener("click", function () { distTarget = defaultDist; aimLT.copy(DEF_AIM); });
   window.addEventListener("keydown", function (e) {
-    if (e.key === "+" || e.key === "=") zoomBy(0.8); else if (e.key === "-" || e.key === "_") zoomBy(1.25);
+    if (e.key === "+" || e.key === "=") zoomAt(cx0(), cy0(), 0.8); else if (e.key === "-" || e.key === "_") zoomAt(cx0(), cy0(), 1.25);
   });
 
   /* ---------- UI ---------- */
@@ -435,16 +531,21 @@
   buildBg(); window.addEventListener("resize", buildBg);
 
   /* ---------- loop ---------- */
+  var prevNow = 0;
   function frame(now) {
+    var dt = Math.min(0.05, prevNow ? (now - prevNow) / 1000 : 0.016); prevNow = now;
     var prog = reduce ? 1 : clamp((now - t0) / BLOOM_MS, 0, 1);
     mat.uniforms.uProg.value = prog * 1.0;
     mat.uniforms.uTime.value = now / 1000;
     countEl.textContent = (prog >= 1 ? N : bound(prog * 0.75)).toLocaleString("en-US");
-    if (!dragging) { if (!reduce) yaw += 0.0035 + vel; vel *= 0.94; }
-    group.rotation.y = yaw; group.rotation.x = pitch;
-    dist += (distTarget - dist) * 0.14;
-    aim.y = mix(-1.9, 0.9, clamp((12.5 - dist) / 8, 0, 1));
-    camera.position.set(0, aim.y + 1.2, dist); camera.lookAt(aim);
+    if (!dragging) { if (!reduce) yaw += (distTarget < 6 ? 0 : 0.0035) + vel; vel *= 0.94; }
+    var intro = reduce ? 0 : Math.pow(1 - prog, 3);
+    group.rotation.y = yaw + intro * 3.2; group.rotation.x = pitch;
+    dist += (distTarget - dist) * (1 - Math.exp(-dt * 2.6));
+    aimL.lerp(aimLT, 1 - Math.exp(-dt * 2.6));
+    group.updateMatrixWorld(true); group.localToWorld(aimW.copy(aimL));
+    camera.position.set(aimW.x, aimW.y + 0.12 * dist, aimW.z + dist + intro * 3.5); camera.lookAt(aimW);
+    sm.uniforms.uTime.value = now / 1000; sm.uniforms.uProg.value = prog; sm.uniforms.uFade.value = clamp((dist - 2) / 4, 0, 1);
     drawBg(now);
     renderer.render(scene, camera);
     requestAnimationFrame(frame);
